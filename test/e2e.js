@@ -373,7 +373,7 @@ async function run() {
     await js(`api.cisco.status()`); // a redraw meanwhile
     await wait(300);
     assert(await js(`[...document.querySelectorAll('button')].filter((b) => b.textContent === 'Disconnect').every((b) => b.disabled && b.querySelector('.btn-spinner'))`), 'still busy after a redraw');
-    await until(() => js(`document.querySelector('#toast').textContent === 'Disconnected'`), 10000, 'disconnected');
+    await until(() => js(`pending.size === 0 && document.querySelector('#toast').textContent === 'Disconnected'`), 20000, 'disconnected');
     await until(() => js(`document.querySelectorAll('.btn-spinner').length === 0 && ![...document.querySelectorAll('button')].some((b) => b.textContent === 'Disconnect')`), 5000, 'spinners and Disconnect gone when done');
     // Open Cisco app: busy until the app runs.
     eq(await js(`(() => {
@@ -433,7 +433,7 @@ async function run() {
     eq((await cisco.status()).connected, true, 'still connected');
     eq(cisco.readControllable('AutoConnectOnStart'), ownAuto, 'own auto-connect value back');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`document.querySelector('#toast').textContent === 'Disconnected'`), 10000, '"Disconnected"');
+    await until(() => js(`pending.size === 0 && document.querySelector('#toast').textContent === 'Disconnected'`), 20000, '"Disconnected"');
     eq(await js(`[!!document.querySelector('.result'), !!document.querySelector('.log')]`), [false, false], 'message and output cleared');
     await cisco.stopGui();
   });
@@ -465,8 +465,9 @@ async function run() {
     js(`api.cisco.status()`);
     await wait(300);
     fs.rmSync(`${STATE}.slow`);
+    await js(`document.querySelector('#toast').textContent = ''`); // not the previous test's "Disconnected"
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`document.querySelector('#toast').textContent === 'Disconnected'`), 10000, '"Disconnected"');
+    await until(() => js(`pending.size === 0 && document.querySelector('#toast').textContent === 'Disconnected'`), 20000, '"Disconnected", and the Disconnect action done');
     await wait(3000); // the slow, stale answer has arrived by now
     assert(!(await js(`!!document.querySelector('.status-pill.on')`)), 'not shown as connected again');
     eq(await js(`document.querySelector('.status-pill').textContent`), 'Disconnected', 'status bar');
