@@ -417,7 +417,12 @@ function registerIpc() {
     sendBusy();
   });
   handle('cisco:disconnect', () => disconnectVpn());
-  handle('cisco:openApp', () => { cisco.startGui(); setTimeout(refreshStatus, 1500); });
+  // Done once the Cisco app runs (or after 15 s), so the button can show it is busy.
+  handle('cisco:openApp', async () => {
+    cisco.startGui();
+    for (let i = 0; i < 30 && !(await cisco.guiPids()).length; i++) await new Promise((r) => setTimeout(r, 500));
+    return refreshStatus({ fresh: true });
+  });
   handle('store:info', () => ({ dir: store.dir, file: store.vpnsFile, encrypted: store.canEncrypt() }));
   handle('store:reveal', () => shell.showItemInFolder(store.vpnsFile));
 

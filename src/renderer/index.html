@@ -61,7 +61,7 @@
         <label class="pw-field">Password
           <div class="row">
             <input name="password" type="password" placeholder="leave empty to be asked">
-            <button type="button" class="btn small" id="btn-forget-pw" hidden>Forget saved</button>
+            <button type="button" class="btn small" id="btn-forget-pw" data-action="forgetPw" hidden>Forget saved</button>
           </div>
           <span class="hint" id="pw-hint"></span>
         </label>
@@ -75,10 +75,10 @@
       <label>Notes<textarea name="notes" rows="2" spellcheck="false"></textarea></label>
       <p id="vpn-form-error" class="error"></p>
       <div class="modal-actions">
-        <button type="button" class="btn danger" id="btn-delete-vpn">Delete</button>
+        <button type="button" class="btn danger" id="btn-delete-vpn" data-action="delete">Delete</button>
         <span class="spacer"></span>
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn primary">Save</button>
+        <button type="submit" class="btn primary" data-action="save">Save</button>
       </div>
     </form>
   </div>

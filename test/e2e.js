@@ -274,7 +274,7 @@ async function run() {
     await until(() => js(`document.querySelector('.status-pill.on')?.textContent.includes('Klant PW')`), 10000, 'status bar');
     assert(!(await js(`document.body.innerText`)).includes('secret'), 'password not shown anywhere');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+    await until(() => js(`!document.querySelector('.status-pill.on') && pending.size === 0`), 15000, 'disconnected (and the button done)');
   });
   await test('connecting with the Cisco app open: it is closed first and opened again after', async () => {
     await resetCisco();
@@ -289,7 +289,7 @@ async function run() {
     await until(async () => (await cisco.guiPids()).length === 1, 10000, 'Cisco app opened again');
     assert(!read(`${STATE}.log`).includes('not available'), 'no refusal');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+    await until(() => js(`!document.querySelector('.status-pill.on') && pending.size === 0`), 15000, 'disconnected (and the button done)');
     await cisco.stopGui();
   });
   await test('a VPN that was already connected is recognised (VPNMaster restarted)', async () => {
@@ -331,7 +331,7 @@ async function run() {
     await until(() => js(`document.querySelector('.result.ok')?.textContent.includes('Connected to Klant NoPw')`), 15000, 'connected');
     await until(() => js(`!!document.querySelector('.status-pill.on')`), 10000, 'status bar connected');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+    await until(() => js(`!document.querySelector('.status-pill.on') && pending.size === 0`), 15000, 'disconnected (and the button done)');
   });
   await test('Connect is disabled with a spinner from the click on, and shows what it is doing', async () => {
     await resetCisco();
@@ -355,7 +355,42 @@ async function run() {
     await until(() => js(`document.querySelector('.result.ok')?.textContent.includes('Connected to Klant PW')`), 15000, 'connected');
     await until(() => js(`!document.querySelector('.spinner') && !!document.querySelector('.status-pill.on')`), 10000, 'spinners gone');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+    await until(() => js(`!document.querySelector('.status-pill.on') && pending.size === 0`), 15000, 'disconnected (and the button done)');
+  });
+  await test('every action button: a spinner from the click until it is done, also across redraws', async () => {
+    await resetCisco();
+    fs.writeFileSync(STATE, 'Connected');
+    fs.writeFileSync(`${STATE}.server`, '203.0.113.7');
+    fs.writeFileSync(`${STATE}.target`, 'pw.example.com/full');
+    await js(`api.cisco.status()`);
+    await until(() => js(`!!document.querySelector('.status-pill.on')`), 5000, 'connected');
+    await js(`[...document.querySelectorAll('.vpn')].find((n) => n.textContent.includes('Klant PW')).click()`);
+    // Disconnect: Cisco takes 1.5 s to go down. Both Disconnect buttons show it.
+    eq(await js(`(() => {
+      [...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click();
+      return [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Disconnect').map((b) => [b.disabled, !!b.querySelector('.btn-spinner')]);
+    })()`), [[true, true], [true, true]], 'both Disconnect buttons busy straight after the click');
+    await js(`api.cisco.status()`); // a redraw meanwhile
+    await wait(300);
+    assert(await js(`[...document.querySelectorAll('button')].filter((b) => b.textContent === 'Disconnect').every((b) => b.disabled && b.querySelector('.btn-spinner'))`), 'still busy after a redraw');
+    await until(() => js(`document.querySelector('#toast').textContent === 'Disconnected'`), 10000, 'disconnected');
+    await until(() => js(`document.querySelectorAll('.btn-spinner').length === 0 && ![...document.querySelectorAll('button')].some((b) => b.textContent === 'Disconnect')`), 5000, 'spinners and Disconnect gone when done');
+    // Open Cisco app: busy until the app runs.
+    eq(await js(`(() => {
+      const b = [...document.querySelectorAll('#status-bar button')].find((x) => x.textContent === 'Open Cisco app');
+      b.click();
+      return [b.disabled, !!b.querySelector('.btn-spinner')];
+    })()`), [true, true], 'Open Cisco app busy');
+    await until(() => js(`[...document.querySelectorAll('#status-bar button')].some((x) => x.textContent === 'Cisco app ✓' && !x.disabled)`), 15000, 'Cisco app running, button done');
+    await cisco.stopGui();
+    // Editor: Save is busy until saved.
+    await js(`[...document.querySelectorAll('.vpn-head button')].find((b) => b.textContent.includes('Edit')).click()`);
+    eq(await js(`(() => {
+      document.querySelector('#vpn-form').requestSubmit();
+      const b = document.querySelector('#vpn-form [data-action=save]');
+      return [b.disabled, !!b.querySelector('.btn-spinner')];
+    })()`), [true, true], 'Save busy');
+    await until(() => js(`document.querySelector('#vpn-modal').classList.contains('hidden') && !document.querySelector('#vpn-form [data-action=save]').disabled`), 5000, 'saved, button back');
   });
   await test('SSO: the spinner stays while you log in in Cisco; Cancel stops waiting', async () => {
     await resetCisco();
@@ -415,7 +450,7 @@ async function run() {
     await wait(5000);
     eq((await cisco.guiPids()).length, 1, 'Cisco app still open');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
-    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+    await until(() => js(`!document.querySelector('.status-pill.on') && pending.size === 0`), 15000, 'disconnected (and the button done)');
     await js(`[...document.querySelectorAll('#store-info label')].find((l) => l.textContent.includes('Close Cisco')).querySelector('input').click()`);
     await cisco.stopGui();
   });

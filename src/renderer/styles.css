@@ -73,6 +73,11 @@ a:hover, .link:hover { text-decoration: underline; }
 .spinner.small { width: 10px; height: 10px; border-width: 2px; border-color: rgba(229, 180, 84, .35); border-top-color: var(--warn); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .connect-step { color: var(--warn); font-size: 13px; }
+/* Any button busy with its action (see run() in app.js). */
+.btn.loading, .link.loading { display: inline-flex; align-items: center; gap: 7px; cursor: progress; }
+.btn.loading:disabled { opacity: .8; }
+.btn-spinner { width: 12px; height: 12px; border-color: currentColor; border-top-color: transparent; opacity: .9; }
+.btn.big .btn-spinner { width: 16px; height: 16px; }
 
 /* ---- Sidebar ---- */
 #sidebar { width: 290px; flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-right: 1px solid var(--line); }

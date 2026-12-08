@@ -31,6 +31,51 @@ async function call(promise) {
   return r.data;
 }
 
+// ===========================================================================
+// Buttons that start something: a spinner, and disabled, from the click until done
+// ===========================================================================
+
+// Actions in progress, by key. Kept here (not on the button) because the window is
+// redrawn every few seconds: a button drawn again gets its spinner back.
+const pending = new Set();
+
+// Runs an action once at a time and shows it on every element with data-action="key".
+async function run(key, fn) {
+  if (pending.has(key)) return undefined;
+  pending.add(key);
+  showPending();
+  try {
+    return await fn();
+  } finally {
+    pending.delete(key);
+    showPending();
+    renderAll(); // what is shown can depend on it (e.g. Disconnect stays until done)
+  }
+}
+
+// Updates the elements in place: buttons get a spinner, inputs (checkboxes) are disabled.
+function showPending(root = document) {
+  for (const node of root.querySelectorAll('[data-action]')) {
+    const busy = pending.has(node.dataset.action);
+    if (busy && !node.classList.contains('loading')) {
+      node.dataset.wasDisabled = node.disabled ? '1' : '';
+      node.disabled = true;
+      node.classList.add('loading');
+      if (node.tagName === 'BUTTON') node.prepend(el('span', { class: 'spinner btn-spinner' }));
+    } else if (!busy && node.classList.contains('loading')) {
+      node.classList.remove('loading');
+      node.disabled = node.dataset.wasDisabled === '1';
+      node.querySelector(':scope > .btn-spinner')?.remove();
+    }
+  }
+  return root;
+}
+
+// A button for an action. Its spinner follows pending, also when drawn again.
+function actionButton(attrs, label, key, fn) {
+  return showPending(el('span', {}, el('button', { ...attrs, dataset: { ...(attrs.dataset || {}), action: key }, onclick: (e) => { e.preventDefault(); run(key, fn); } }, label))).firstChild;
+}
+
 let toastTimer;
 function toast(text) {
   const t = $('#toast');
@@ -203,7 +248,7 @@ async function renderStoreInfo() {
   const box = $('#store-info');
   try {
     const info = await call(api.store.info());
-    const auto = el('input', { type: 'checkbox', checked: cisco.autoConnect, onchange: (e) => api.cisco.setAutoConnect(e.target.checked).then(loadCisco) });
+    const auto = el('input', { type: 'checkbox', checked: cisco.autoConnect, dataset: { action: 'setting:auto' }, onchange: (e) => run('setting:auto', () => api.cisco.setAutoConnect(e.target.checked).then(loadCisco)) });
     box.replaceChildren(...[
       cisco.installed ? el('div', {
         class: 'cisco-version',
@@ -213,9 +258,9 @@ async function renderStoreInfo() {
       cisco.autoConnectAllowed ? el('label', { class: 'check-row', title: 'For external-login VPNs: the Cisco app connects as soon as VPNMaster opens it, so the login page appears without a click. Your own Cisco setting is put back right after.' },
         auto, 'Cisco connects by itself (SSO)') : null,
       cisco.installed ? el('label', { class: 'check-row', title: 'For external-login VPNs: once you are connected, VPNMaster closes the Cisco app it opened. The VPN stays connected: Cisco\'s background service keeps it.' },
-        el('input', { type: 'checkbox', checked: cisco.closeAfterConnect, onchange: (e) => api.cisco.setCloseAfterConnect(e.target.checked).then(loadCisco) }),
+        el('input', { type: 'checkbox', checked: cisco.closeAfterConnect, dataset: { action: 'setting:close' }, onchange: (e) => run('setting:close', () => api.cisco.setCloseAfterConnect(e.target.checked).then(loadCisco)) }),
         'Close Cisco after connecting (SSO)') : null,
-      el('div', { class: 'row' }, el('span', { text: 'Saved in ' }), el('button', { class: 'link', title: info.file, onclick: () => api.store.reveal(), text: 'vpns.json' })),
+      el('div', { class: 'row' }, el('span', { text: 'Saved in ' }), actionButton({ class: 'link', title: info.file }, 'vpns.json', 'reveal', () => api.store.reveal())),
       info.encrypted ? null : el('div', { class: 'warn', text: '⚠ No keychain: passwords would be saved unencrypted. Leave them empty to be asked.' }),
     ].filter(Boolean));
   } catch { box.replaceChildren(); }
@@ -240,8 +285,8 @@ function renderStatus() {
     on && status.server ? el('span', { class: 'status-detail mono', title: 'Server address', text: status.server }) : null,
     on && status.clientAddress ? el('span', { class: 'status-detail mono', title: 'Your address in the VPN', text: `you: ${status.clientAddress}` }) : null,
     on && status.duration ? el('span', { class: 'status-detail', title: 'Connected for', text: status.duration }) : null,
-    on ? el('button', { class: 'btn small', onclick: disconnect }, 'Disconnect') : null,
-    el('button', { class: 'btn small', title: 'Open Cisco Secure Client', onclick: () => api.cisco.openApp() }, status.guiRunning ? 'Cisco app ✓' : 'Open Cisco app'),
+    on || pending.has('disconnect') ? actionButton({ class: 'btn small' }, 'Disconnect', 'disconnect', disconnect) : null,
+    actionButton({ class: 'btn small', title: 'Open Cisco Secure Client' }, status.guiRunning ? 'Cisco app ✓' : 'Open Cisco app', 'openApp', openCiscoApp),
   ].filter(Boolean));
 }
 
@@ -267,9 +312,11 @@ function disconnected() {
   if (session && !status.connecting && (session.result?.ok || session.result?.handedOver)) session = null;
 }
 
+let disconnecting = null; // the VPN whose Disconnect is running (its button stays until done)
+
 async function disconnect() {
+  disconnecting = connectedRef;
   try {
-    toast('Disconnecting…');
     status = await call(api.cisco.disconnect());
     if (!status.connected) disconnected();
     toast(status.connected ? 'Cisco still reports the VPN as connected' : 'Disconnected');
@@ -310,8 +357,8 @@ function renderView() {
 
   const action = busyHere
     ? el('button', { class: 'btn big connect busy', disabled: true }, el('span', { class: 'spinner' }), 'Connecting…')
-    : isConnected
-      ? el('button', { class: 'btn big', onclick: disconnect }, 'Disconnect')
+    : isConnected || (pending.has('disconnect') && sameRef(disconnecting, ref))
+      ? actionButton({ class: 'btn big' }, 'Disconnect', 'disconnect', disconnect)
       : el('button', {
         class: 'btn big connect',
         disabled: busy || !status.installed,
@@ -320,10 +367,10 @@ function renderView() {
       }, item.auth === 'password' ? '⏻ Connect' : '⏻ Connect via Cisco');
 
   const parts = [head, el('div', { class: 'connect-row' }, action,
-    busyHere ? el('button', { class: 'btn', onclick: cancelConnect }, 'Cancel') : null,
+    busyHere ? actionButton({ class: 'btn' }, 'Cancel', 'cancel', cancelConnect) : null,
     busyHere ? el('span', { class: 'connect-step', text: status.connectStep || 'Starting…' }) : null,
     busyElsewhere ? el('span', { class: 'connect-step' }, `Connecting to ${status.connectingTo || itemFor(busyRef())?.name || 'another VPN'}… `,
-      el('button', { class: 'link', onclick: cancelConnect }, 'Cancel')) : null),
+      actionButton({ class: 'link' }, 'Cancel', 'cancel', cancelConnect)) : null),
   el('p', { class: 'muted how', text: how })];
 
   if (s) {
@@ -365,21 +412,32 @@ function promptBar(s) {
   const isYesNo = p.kind === 'accept';
   const input = el('input', { id: 'prompt-input', type: p.secret ? 'password' : 'text', spellcheck: 'false', autocomplete: 'off' });
   const save = p.canSave ? el('input', { type: 'checkbox', id: 'prompt-save' }) : null;
-  const send = async (value) => {
-    s.prompt = null; // Cisco echoes the answer (not a password) in its output
-    s.promptEl = null;
+  // Until Cisco has the answer, the question stays with a spinner on the button used;
+  // the other buttons are disabled too.
+  const key = `answer:${p.id}`;
+  const send = (value, which) => run(`${key}:${which}`, async () => {
+    for (const b of bar.querySelectorAll('button')) b.disabled = true;
+    input.disabled = true;
+    try {
+      await call(api.cisco.answer(p.id, value, save?.checked));
+    } catch (e) {
+      toast(e.message);
+    }
+    if (s.prompt && s.prompt.id === p.id) { s.prompt = null; s.promptEl = null; } // Cisco echoes the answer (not a password)
     renderView();
-    try { await call(api.cisco.answer(p.id, value, save?.checked)); } catch (e) { toast(e.message); }
-  };
-  return el('form', { class: 'prompt-bar', dataset: { id: String(p.id) }, onsubmit: (e) => { e.preventDefault(); send(input.value); } },
+  });
+  const button = (label, which, value, cls) => el('button', {
+    type: which === 'send' ? 'submit' : 'button', class: `btn ${cls}`, dataset: { action: `${key}:${which}` },
+    onclick: which === 'send' ? null : () => send(value, which),
+  }, label);
+  const bar = el('form', { class: 'prompt-bar', dataset: { id: String(p.id) }, onsubmit: (e) => { e.preventDefault(); send(input.value, 'send'); } },
     el('pre', { class: 'prompt-text selectable', text: p.text }),
     isYesNo
-      ? el('div', { class: 'row' }, el('span', { class: 'spacer' }),
-        el('button', { type: 'button', class: 'btn', onclick: () => send('n') }, 'No'),
-        el('button', { type: 'button', class: 'btn primary', onclick: () => send('y') }, 'Accept'))
+      ? el('div', { class: 'row' }, el('span', { class: 'spacer' }), button('No', 'no', 'n', ''), button('Accept', 'yes', 'y', 'primary'))
       : el('div', { class: 'row' }, input,
         save ? el('label', { class: 'check-row small' }, save, 'Save') : null,
-        el('button', { type: 'submit', class: 'btn primary' }, 'Send')));
+        button('Send', 'send', null, 'primary')));
+  return bar;
 }
 
 function welcome() {
@@ -441,6 +499,13 @@ function renderAll() {
 
 async function cancelConnect() {
   try { await call(api.cisco.cancel()); } catch (e) { toast(e.message); }
+}
+
+async function openCiscoApp() {
+  try {
+    status = await call(api.cisco.openApp());
+    renderStatus();
+  } catch (e) { toast(e.message); }
 }
 
 api.cisco.onStart(() => { if (session) { session.log = ''; renderView(); } });
@@ -519,8 +584,11 @@ function closeEditor() {
 }
 
 form.querySelector('[data-close]').addEventListener('click', closeEditor);
-form.addEventListener('submit', async (e) => {
+form.addEventListener('submit', (e) => {
   e.preventDefault();
+  run('save', saveEditor);
+});
+async function saveEditor() {
   const data = Object.fromEntries(new FormData(form));
   try {
     const saved = await call(api.vpns.save(data));
@@ -531,8 +599,8 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     $('#vpn-form-error').textContent = err.message;
   }
-});
-$('#btn-forget-pw').addEventListener('click', async () => {
+}
+$('#btn-forget-pw').addEventListener('click', () => run('forgetPw', async () => {
   if (!editing) return;
   try {
     const saved = await call(api.vpns.save({ ...editing, clearPassword: true }));
@@ -541,17 +609,19 @@ $('#btn-forget-pw').addEventListener('click', async () => {
     $('#pw-hint').textContent = 'Saved password removed.';
     await loadAll();
   } catch (err) { $('#vpn-form-error').textContent = err.message; }
-});
+}));
 $('#btn-delete-vpn').addEventListener('click', async () => {
   if (!editing) return;
   const v = editing;
   if (!await confirmDialog({ title: 'Delete VPN?', message: `Delete ${v.name} (${v.host})? Its saved password is removed too.`, okText: 'Delete', okClass: 'danger' })) return;
-  try {
-    await call(api.vpns.remove(v.id));
-    closeEditor();
-    if (sameRef(selected, { id: v.id })) selected = null;
-    await loadAll();
-  } catch (err) { $('#vpn-form-error').textContent = err.message; }
+  run('delete', async () => {
+    try {
+      await call(api.vpns.remove(v.id));
+      closeEditor();
+      if (sameRef(selected, { id: v.id })) selected = null;
+      await loadAll();
+    } catch (err) { $('#vpn-form-error').textContent = err.message; }
+  });
 });
 
 // ===========================================================================
@@ -561,32 +631,32 @@ $('#btn-delete-vpn').addEventListener('click', async () => {
 function renderUpdate(st) {
   const area = $('#update-area');
   const check = () => api.updates.check().then((r) => r.ok && renderUpdate(r.data));
+  const button = (attrs, label, fn) => actionButton(attrs, label, `update:${label}`, fn);
   const version = el('span', { text: `VPNMaster ${st.version}` });
   let parts;
   switch (st.state) {
     case 'dev': parts = [version, el('span', { class: 'small', text: '(from source)' })]; break;
-    case 'checking': parts = [version, el('button', { class: 'btn small update-btn', disabled: true }, 'Checking…')]; break;
+    case 'checking': parts = [version, el('button', { class: 'btn small update-btn loading', disabled: true }, el('span', { class: 'spinner btn-spinner' }), 'Checking…')]; break;
     case 'downloading':
       parts = [el('span', { text: `Downloading ${st.newVersion || 'update'}…` }), el('div', { class: 'update-progress' }, el('div', { style: `width:${st.percent || 0}%` }))];
       break;
     case 'ready':
-      parts = [el('button', {
+      parts = [button({
         class: 'btn small update-btn available',
         title: st.platform === 'linux' ? 'Installs the update (asks for your password) and restarts VPNMaster' : 'Restarts VPNMaster with the new version',
-        onclick: () => api.updates.install(),
-      }, `⬆ Update to ${st.newVersion} & restart`)];
+      }, `⬆ Update to ${st.newVersion} & restart`, () => api.updates.install())];
       break;
     case 'available-manual':
-      parts = [el('button', { class: 'btn small update-btn available', onclick: () => api.updates.install() }, `⬆ Download ${st.newVersion}`)];
+      parts = [button({ class: 'btn small update-btn available' }, `⬆ Download ${st.newVersion}`, () => api.updates.install())];
       break;
     case 'error':
-      parts = [version, el('button', { class: 'btn small update-btn', title: st.message, onclick: check }, '⚠ Update check failed · retry')];
+      parts = [version, button({ class: 'btn small update-btn', title: st.message }, '⚠ Update check failed · retry', check)];
       break;
     case 'up-to-date':
-      parts = [version, el('button', { class: 'btn small update-btn', title: `Up to date${st.checkedAt ? ` (checked ${fmtTime(st.checkedAt)})` : ''}. Click to check again.`, onclick: check }, '✓ Up to date')];
+      parts = [version, button({ class: 'btn small update-btn', title: `Up to date${st.checkedAt ? ` (checked ${fmtTime(st.checkedAt)})` : ''}. Click to check again.` }, '✓ Up to date', check)];
       break;
     default:
-      parts = [version, el('button', { class: 'btn small update-btn', onclick: check }, 'Check for updates')];
+      parts = [version, button({ class: 'btn small update-btn' }, 'Check for updates', check)];
   }
   area.replaceChildren(...parts);
 }
