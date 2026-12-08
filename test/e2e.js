@@ -253,6 +253,7 @@ async function run() {
     await js(`document.querySelector('.btn.connect').click()`);
     await until(() => read(`${STATE}.gui`).trim() === 'sso.example.com', 40000, 'handover');
     await until(() => js(`document.querySelector('.result')?.textContent.includes('Log in on the page Cisco shows')`), 5000, 'hint shown');
+    await js(`cancelConnect()`); // nobody logs in here
     await cisco.stopGui();
   });
   await test('Connect on a password VPN: Cisco questions appear in the window', async () => {
@@ -331,6 +332,52 @@ async function run() {
     await until(() => js(`!!document.querySelector('.status-pill.on')`), 10000, 'status bar connected');
     await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
     await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+  });
+  await test('Connect is disabled with a spinner from the click on, and shows what it is doing', async () => {
+    await resetCisco();
+    // Cisco answers slowly (as on Windows): seconds pass before its client even starts.
+    fs.writeFileSync(`${STATE}.slow`, '2500');
+    await js(`[...document.querySelectorAll('.vpn')].find((n) => n.textContent.includes('Klant PW')).click()`);
+    eq(await js(`(() => {
+      document.querySelector('.btn.connect').click();
+      const b = document.querySelector('.btn.connect');
+      return [b.disabled, !!b.querySelector('.spinner'), b.textContent];
+    })()`), [true, true, 'Connecting…'], 'disabled with a spinner straight after the click');
+    await until(() => js(`document.querySelector('.connect-step')?.textContent === 'Checking Cisco…'`), 5000, 'step shown');
+    assert(await js(`!!document.querySelector('.status-pill.busy .spinner')`), 'status bar shows it too');
+    // A second Connect (double-click, another VPN, the tray) is refused meanwhile.
+    await js(`connectTo({ id: vpns.find((v) => v.name === 'Klant NoPw').id })`);
+    await js(`[...document.querySelectorAll('.vpn')].find((n) => n.textContent.includes('Klant PW')).dispatchEvent(new MouseEvent('dblclick'))`);
+    fs.rmSync(`${STATE}.slow`);
+    await until(() => js(`document.querySelector('.connect-step')?.textContent === 'Cisco is waiting for your answer'`), 15000, 'waiting for the banner answer');
+    eq(read(`${STATE}.log`).split('\n').filter((l) => l.startsWith('connect ')), ['connect pw.example.com/full'], 'only one connect');
+    await js(`[...document.querySelectorAll('.prompt-bar button')].find((b) => b.textContent === 'Accept').click()`);
+    await until(() => js(`document.querySelector('.result.ok')?.textContent.includes('Connected to Klant PW')`), 15000, 'connected');
+    await until(() => js(`!document.querySelector('.spinner') && !!document.querySelector('.status-pill.on')`), 10000, 'spinners gone');
+    await js(`[...document.querySelectorAll('#status-bar button')].find((b) => b.textContent === 'Disconnect').click()`);
+    await until(() => js(`!document.querySelector('.status-pill.on')`), 10000, 'disconnected');
+  });
+  await test('SSO: the spinner stays while you log in in Cisco; Cancel stops waiting', async () => {
+    await resetCisco();
+    await js(`[...document.querySelectorAll('.vpn')].find((n) => n.textContent.includes('Klant SSO')).click()`);
+    await js(`document.querySelector('.btn.connect').click()`);
+    await until(() => read(`${STATE}.gui`).trim() === 'sso.example.com', 40000, 'handover');
+    await until(() => js(`document.querySelector('.connect-step')?.textContent === 'Waiting for you to log in in Cisco Secure Client…'`), 10000, 'waiting for the login');
+    assert(await js(`document.querySelector('.btn.connect').disabled`), 'Connect still disabled');
+    await js(`[...document.querySelectorAll('.connect-row button')].find((b) => b.textContent === 'Cancel').click()`);
+    await until(() => js(`!document.querySelector('.spinner') && !document.querySelector('.btn.connect').disabled`), 10000, 'stopped waiting');
+    await until(() => js(`document.querySelector('.result')?.textContent.includes('Stopped waiting')`), 5000, 'says so');
+    await cisco.stopGui();
+  });
+  await test('SSO: closing the Cisco app without logging in stops the waiting by itself', async () => {
+    await resetCisco();
+    await js(`[...document.querySelectorAll('.vpn')].find((n) => n.textContent.includes('Klant SSO')).click()`);
+    await js(`document.querySelector('.btn.connect').click()`);
+    await until(() => js(`document.querySelector('.connect-step')?.textContent.startsWith('Waiting for you to log in')`), 40000, 'waiting for the login');
+    await wait(8500);
+    await cisco.stopGui();
+    await js(`api.cisco.status()`);
+    await until(() => js(`!document.querySelector('.spinner') && document.querySelector('.result')?.textContent.includes('closed before the VPN connected')`), 10000, 'stopped waiting');
   });
   await test('after an SSO connect, disconnecting clears the "Connected" message', async () => {
     await resetCisco();

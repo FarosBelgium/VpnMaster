@@ -113,6 +113,11 @@ let status = { state: 'Unknown', connected: false };
 let selected = null; // { id } or { profileName }
 let connectedRef = null; // what VPNMaster last connected to, to mark it in the list
 let session = null; // the connection attempt shown in the view: { ref, name, log, prompt, result }
+let starting = null; // clicked Connect, main has not reported "connecting" yet: the ref
+
+// Connecting (from the click on Connect until connected, failed or cancelled): to what.
+const busyRef = () => (status.connecting ? status.connectingRef : null) || starting;
+const isBusy = () => !!(status.connecting || starting);
 
 const COLORS = ['', '#4f9df7', '#4cc38a', '#e5b454', '#e5604f', '#b67cf2', '#3cc7c7'];
 const sameRef = (a, b) => !!a && !!b && (a.id ? a.id === b.id : !!a.profileName && a.profileName === b.profileName);
@@ -164,7 +169,7 @@ function vpnItem(item, ref) {
     onclick: () => { selected = ref; renderList(); renderView(); },
     ondblclick: () => connectTo(ref),
   },
-  el('span', { class: `dot${isConnected ? ' on' : ''}` }),
+  sameRef(busyRef(), ref) ? el('span', { class: 'spinner small', title: 'Connecting…' }) : el('span', { class: `dot${isConnected ? ' on' : ''}` }),
   el('div', { class: 'vpn-main' },
     el('div', { class: 'vpn-name', text: item.name }),
     el('div', { class: 'vpn-host', text: item.userGroup ? `${item.host} · ${item.userGroup}` : item.host })),
@@ -228,9 +233,10 @@ function renderStatus() {
   }
   const on = status.connected;
   const connectedItem = on ? itemFor(connectedRef) : null;
-  const label = status.connecting ? `Connecting to ${status.connectingTo}…` : on ? `Connected${connectedItem ? ` to ${connectedItem.name}` : ''}` : status.state;
+  const busyItem = isBusy() ? itemFor(busyRef()) : null;
+  const label = isBusy() ? `Connecting to ${status.connectingTo || busyItem?.name || ''}…` : on ? `Connected${connectedItem ? ` to ${connectedItem.name}` : ''}` : status.state;
   bar.replaceChildren(...[
-    el('span', { class: `status-pill ${on ? 'on' : status.connecting ? 'busy' : ''}` }, el('span', { class: `dot${on ? ' on' : ''}` }), label),
+    el('span', { class: `status-pill ${isBusy() ? 'busy' : on ? 'on' : ''}` }, isBusy() ? el('span', { class: 'spinner small' }) : el('span', { class: `dot${on ? ' on' : ''}` }), label),
     on && status.server ? el('span', { class: 'status-detail mono', title: 'Server address', text: status.server }) : null,
     on && status.clientAddress ? el('span', { class: 'status-detail mono', title: 'Your address in the VPN', text: `you: ${status.clientAddress}` }) : null,
     on && status.duration ? el('span', { class: 'status-detail', title: 'Connected for', text: status.duration }) : null,
@@ -251,7 +257,7 @@ api.cisco.onStatus((st) => {
   }
   renderStatus();
   renderList();
-  if (session) renderView();
+  renderView(); // also the Connect button and the step while connecting
 });
 
 // The VPN went down (here, in the Cisco app or by the server): the message and Cisco
@@ -285,7 +291,9 @@ function renderView() {
   if (!item) return view.replaceChildren(welcome());
   const ref = selected;
   const isConnected = status.connected && sameRef(connectedRef, ref);
-  const busy = !!status.connecting;
+  const busy = isBusy();
+  const busyHere = busy && sameRef(busyRef(), ref);
+  const busyElsewhere = busy && !busyHere;
   const s = session && sameRef(session.ref, ref) ? session : null;
 
   const head = el('div', { class: `vpn-head${item.color ? ' has-color' : ''}`, style: item.color ? `--c:${item.color}` : null },
@@ -300,13 +308,23 @@ function renderView() {
       ? 'Logs in through an external page. VPNMaster selects this VPN in Cisco Secure Client and has it connect right away: log in on the page Cisco shows.'
       : 'Logs in through an external page. VPNMaster selects this VPN in Cisco Secure Client and opens it: click Connect there, then log in on the page Cisco shows.';
 
-  const action = isConnected
-    ? el('button', { class: 'btn big', onclick: disconnect }, 'Disconnect')
-    : el('button', { class: 'btn big connect', disabled: busy || !status.installed, onclick: () => connectTo(ref) },
-      item.auth === 'password' ? '⏻ Connect' : '⏻ Connect via Cisco');
+  const action = busyHere
+    ? el('button', { class: 'btn big connect busy', disabled: true }, el('span', { class: 'spinner' }), 'Connecting…')
+    : isConnected
+      ? el('button', { class: 'btn big', onclick: disconnect }, 'Disconnect')
+      : el('button', {
+        class: 'btn big connect',
+        disabled: busy || !status.installed,
+        title: busyElsewhere ? `Connecting to ${status.connectingTo || itemFor(busyRef())?.name || 'another VPN'}…` : null,
+        onclick: () => connectTo(ref),
+      }, item.auth === 'password' ? '⏻ Connect' : '⏻ Connect via Cisco');
 
-  const parts = [head, el('div', { class: 'connect-row' }, action, busy && s ? el('button', { class: 'btn', onclick: () => api.cisco.cancel() }, 'Cancel') : null),
-    el('p', { class: 'muted how', text: how })];
+  const parts = [head, el('div', { class: 'connect-row' }, action,
+    busyHere ? el('button', { class: 'btn', onclick: cancelConnect }, 'Cancel') : null,
+    busyHere ? el('span', { class: 'connect-step', text: status.connectStep || 'Starting…' }) : null,
+    busyElsewhere ? el('span', { class: 'connect-step' }, `Connecting to ${status.connectingTo || itemFor(busyRef())?.name || 'another VPN'}… `,
+      el('button', { class: 'link', onclick: cancelConnect }, 'Cancel')) : null),
+  el('p', { class: 'muted how', text: how })];
 
   if (s) {
     // The same field across redraws (a status update every few seconds), so what you
@@ -385,12 +403,15 @@ async function connectTo(ref, opts = {}) {
   const item = itemFor(ref);
   if (!item) return;
   selected = ref;
+  if (isBusy()) { renderList(); renderView(); return; } // one at a time; the button shows it
   session = { ref, name: item.name, log: '', prompt: null, result: null };
-  renderList();
-  renderView();
+  starting = ref; // disabled right away, before Cisco has answered anything
+  renderAll();
   try {
     let res = await api.cisco.connect(ref, opts);
     if (!res.ok && res.code === 'CONNECTED') {
+      starting = null;
+      renderAll();
       const current = itemFor(connectedRef);
       const ok = await confirmDialog({
         title: 'Switch VPN?',
@@ -398,14 +419,28 @@ async function connectTo(ref, opts = {}) {
         okText: 'Disconnect & connect',
       });
       if (!ok) { session = null; return renderView(); }
+      starting = ref;
+      renderAll();
       res = await api.cisco.connect(ref, { ...opts, disconnectFirst: true });
     }
     if (!res.ok) throw new Error(res.message);
     if (res.data.mode === 'cli') connectedRef = null;
   } catch (e) {
     session.result = { ok: false, message: e.message };
+  } finally {
+    starting = null;
   }
+  renderAll();
+}
+
+function renderAll() {
+  renderStatus();
+  renderList();
   renderView();
+}
+
+async function cancelConnect() {
+  try { await call(api.cisco.cancel()); } catch (e) { toast(e.message); }
 }
 
 api.cisco.onStart(() => { if (session) { session.log = ''; renderView(); } });

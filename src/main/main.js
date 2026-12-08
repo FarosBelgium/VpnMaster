@@ -142,14 +142,52 @@ function publishStatus(st) {
   lastStatus = st;
   lastStatus.connectedTo = identify(st);
   if (lastStatus.connected && lastStatus.connectedTo) rememberConnected(lastStatus.connectedTo, lastStatus);
-  lastStatus.connecting = !!active;
-  lastStatus.connectingTo = active ? active.vpn.name : '';
+  // Waiting for the login in the Cisco app: done once Cisco is connected.
+  if (busy && busy.mode === 'cisco') {
+    if (st.connected) busy = null;
+    else if (st.installed && st.guiRunning === false && Date.now() - busy.since > 8000) {
+      // The Cisco app was closed without connecting: nothing to wait for any more.
+      busy = null;
+      send('connect:done', { ok: false, cancelled: true, message: 'The Cisco app was closed before the VPN connected.' });
+    } else if (/connecting|authenticat|reconnecting/i.test(st.state || '')) busy.step = 'Cisco is connecting…';
+  }
+  decorate();
   noticeCiscoVersion(lastStatus.version);
   if (lastStatus.connected && !wasConnected) afterConnected();
   wasConnected = !!lastStatus.connected;
   send('status', lastStatus);
   updateTray();
   return lastStatus;
+}
+
+// ---- busy: from the click on Connect until connected, failed or cancelled ---------
+
+// { ref, name, step, mode: 'starting' | 'cli' | 'cisco', cancelled }. One at a time.
+let busy = null;
+
+function decorate() {
+  lastStatus.connecting = !!busy;
+  lastStatus.connectingTo = busy ? busy.name : '';
+  lastStatus.connectingRef = busy ? busy.ref : null;
+  lastStatus.connectStep = busy ? busy.step : '';
+}
+
+function sendBusy() {
+  decorate();
+  send('status', lastStatus);
+  updateTray();
+}
+
+// Moves on to the next step; stops when the user clicked Cancel meanwhile.
+function step(text) {
+  if (!busy) return;
+  if (busy.cancelled) {
+    const e = new Error('Cancelled');
+    e.code = 'CANCELLED';
+    throw e;
+  }
+  busy.step = text;
+  sendBusy();
 }
 
 // ---- connecting -----------------------------------------------------------------
@@ -163,11 +201,28 @@ function resolve(ref) {
 }
 
 async function connect(ref, opts = {}) {
-  if (active) throw new Error(`Already connecting to ${active.vpn.name}`);
+  if (busy) throw new Error(`Already connecting to ${busy.name}`);
   const vpn = resolve(ref);
+  busy = { ref: vpn.id ? { id: vpn.id } : { profileName: vpn.profileName }, name: vpn.name, step: 'Checking Cisco…', mode: 'starting' };
+  sendBusy();
+  try {
+    return await startConnect(vpn, opts);
+  } catch (e) {
+    busy = null;
+    sendBusy();
+    throw e;
+  }
+}
+
+async function startConnect(vpn, opts) {
   const st = await refreshStatus({ fresh: true });
   if (st.connected) {
-    if (!opts.disconnectFirst) return { ok: false, code: 'CONNECTED', message: `The VPN is connected${st.server ? ` to ${st.server}` : ''}. Disconnect first?` };
+    if (!opts.disconnectFirst) {
+      busy = null; // the window asks first
+      sendBusy();
+      return { ok: false, code: 'CONNECTED', message: `The VPN is connected${st.server ? ` to ${st.server}` : ''}. Disconnect first?` };
+    }
+    step(`Disconnecting${st.server ? ` from ${st.server}` : ''}…`);
     send('connect:output', `Disconnecting${st.server ? ` from ${st.server}` : ''}…\n`);
     if ((await disconnectVpn()).connected) throw new Error('The VPN is still connected; disconnect in Cisco Secure Client first');
   }
@@ -177,12 +232,18 @@ async function connect(ref, opts = {}) {
   if (vpn.auth !== 'password') return handOver(vpn);
 
   handover = null; // this connection is not the Cisco app's
+  if ((await cisco.guiPids()).length) step('Closing the Cisco app…');
   const restartGui = await cisco.stopGui(); // the Cisco window would block the command-line client
+  step('Starting Cisco\'s client…');
+  busy.mode = 'cli';
   active = { vpn, restartGui };
   send('connect:start', { name: vpn.name, target: cisco.target(vpn) });
   const conn = new cisco.CliConnection(vpn, vpn.password, {
-    onOutput: (text) => send('connect:output', text),
-    onPrompt: (p) => send('connect:prompt', { ...p, canSave: !!vpn.id && p.kind === 'password' }),
+    onOutput: (text) => { send('connect:output', text); cliStep(text); },
+    onPrompt: (p) => {
+      if (busy) { busy.step = 'Cisco is waiting for your answer'; sendBusy(); }
+      send('connect:prompt', { ...p, canSave: !!vpn.id && p.kind === 'password' });
+    },
     onDone: (r) => finishCli(vpn, r),
   });
   active.conn = conn;
@@ -195,6 +256,18 @@ async function connect(ref, opts = {}) {
   }
   refreshStatus();
   return { ok: true, data: { mode: 'cli' } };
+}
+
+// What Cisco's client is doing, from its output.
+function cliStep(text) {
+  if (!busy) return;
+  const t = text.toLowerCase();
+  const next = /state:\s*connected\b/.test(t) ? 'Connected'
+    : /state:\s*connecting|establishing/.test(t) ? 'Setting up the VPN…'
+      : /contacting|login information/.test(t) ? 'Contacting the VPN server…'
+        : /password:|username:/.test(t) && busy.step === 'Cisco is waiting for your answer' ? 'Logging in…'
+          : null;
+  if (next && next !== busy.step) { busy.step = next; sendBusy(); }
 }
 
 // A handover to the Cisco app (SSO) that has not connected yet: { at }.
@@ -219,8 +292,18 @@ async function afterConnected() {
 }
 
 async function handOver(vpn) {
+  step('Opening Cisco Secure Client…');
   const r = await cisco.openInCisco(vpn, { autoConnect: store.getSetting('autoConnect') !== false });
   handover = { at: Date.now() };
+  if (busy) {
+    // Busy until Cisco is connected (publishStatus), cancelled, or the login takes too long.
+    busy.mode = 'cisco';
+    busy.since = Date.now();
+    busy.step = r.autoConnect ? 'Waiting for you to log in in Cisco Secure Client…' : 'Click Connect in Cisco Secure Client and log in…';
+    const mine = busy;
+    setTimeout(() => { if (busy === mine) { busy = null; sendBusy(); } }, HANDOVER_MS).unref();
+    sendBusy();
+  }
   // The Cisco app has read the setting once it is up; put the user's own value back.
   if (r.autoConnect) setTimeout(() => cisco.restoreAutoConnect(), 15000);
   send('connect:done', {
@@ -237,6 +320,7 @@ async function handOver(vpn) {
 async function finishCli(vpn, result) {
   const { restartGui } = active || {};
   active = null;
+  busy = null;
   if (result.sso) {
     send('connect:output', '\nThis VPN uses an external login. Switching to the Cisco app…\n');
     try { await handOver(vpn); } catch (e) { send('connect:done', { ok: false, message: String(e.message || e) }); }
@@ -318,7 +402,20 @@ function registerIpc() {
     if (save && pending?.kind === 'password' && active.vpn.id) store.setPassword(active.vpn.id, value);
     return active.conn.answer(id, value);
   });
-  handle('cisco:cancel', () => { active?.conn?.cancel(); });
+  handle('cisco:cancel', () => {
+    if (active?.conn) return active.conn.cancel(); // finishCli ends "busy"
+    if (!busy) return;
+    if (busy.mode === 'cisco') {
+      // The login runs in the Cisco app; VPNMaster only stops waiting for it.
+      busy = null;
+      sendBusy();
+      send('connect:done', { ok: false, cancelled: true, message: 'Stopped waiting. If you still log in in Cisco Secure Client, VPNMaster shows the connection.' });
+      return;
+    }
+    busy.cancelled = true; // stops at the next step
+    busy.step = 'Cancelling…';
+    sendBusy();
+  });
   handle('cisco:disconnect', () => disconnectVpn());
   handle('cisco:openApp', () => { cisco.startGui(); setTimeout(refreshStatus, 1500); });
   handle('store:info', () => ({ dir: store.dir, file: store.vpnsFile, encrypted: store.canEncrypt() }));

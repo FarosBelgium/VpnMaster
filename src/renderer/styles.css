@@ -68,6 +68,11 @@ a:hover, .link:hover { text-decoration: underline; }
 .btn.big { padding: 10px 22px; font-size: 15px; }
 .btn.connect { background: var(--go); border-color: var(--go); color: #fff; font-weight: 600; }
 .btn.connect:hover:not(:disabled) { background: #38b979; }
+.btn.connect.busy { display: inline-flex; align-items: center; gap: 9px; opacity: 1; cursor: progress; }
+.spinner { width: 16px; height: 16px; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+.spinner.small { width: 10px; height: 10px; border-width: 2px; border-color: rgba(229, 180, 84, .35); border-top-color: var(--warn); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.connect-step { color: var(--warn); font-size: 13px; }
 
 /* ---- Sidebar ---- */
 #sidebar { width: 290px; flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-right: 1px solid var(--line); }
